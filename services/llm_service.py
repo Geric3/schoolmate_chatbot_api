@@ -1,4 +1,5 @@
 import requests
+
 from config import settings
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -15,7 +16,10 @@ BASE_SYSTEM_PROMPT = {
         "coordonnées d'une personne avec une autre. "
         "3) Si un contexte de données t'est fourni, tu t'appuies UNIQUEMENT sur ces "
         "données pour les faits (notes, paiements, cours) : n'invente jamais de chiffre. "
-        "4) Si aucun contexte pertinent n'est fourni et que la question ne concerne pas "
+        "4) Réponds toujours dans la langue du dernier message de l'utilisateur (français "
+        "ou anglais). Si les données, extraits ou messages du système sont dans l'autre "
+        "langue, traduis-les fidèlement avant de répondre, sans modifier les faits. "
+        "5) Si aucun contexte pertinent n'est fourni et que la question ne concerne pas "
         "l'institut, tu peux répondre avec tes connaissances générales, en restant bref "
         "et utile."
     ),
@@ -28,7 +32,10 @@ BASE_SYSTEM_PROMPT = {
         "details with someone else. "
         "3) If data context is provided, rely ONLY on that data for facts (grades, "
         "payments, courses): never invent a number. "
-        "4) If no relevant context is provided and the question isn't about the "
+        "4) Always answer in the language of the user's latest message (French or "
+        "English). If the provided data, excerpts, or system messages are in the other "
+        "language, faithfully translate them before answering without changing facts. "
+        "5) If no relevant context is provided and the question isn't about the "
         "institute, you may answer from general knowledge, briefly and helpfully."
     ),
 }
@@ -139,9 +146,23 @@ def answer_with_documents(lang: str, user_question: str, chunks: list[dict],
     return reply
 
 
-def answer_general(lang: str, user_question: str) -> str:
+def answer_general(lang: str, user_question: str, history: list[dict] | None = None) -> str:
     system = BASE_SYSTEM_PROMPT.get(lang, BASE_SYSTEM_PROMPT["fr"])
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": user_question}]
+    context = ""
+    if history:
+        turns = "\n".join(
+            f"User: {turn['user']}\nAssistant: {turn['assistant']}"
+            for turn in history[-3:]
+        )
+        context = (
+            f"Recent conversation for context only:\n{turns}\n\n"
+            if lang == "en" else
+            f"Conversation récente, uniquement pour le contexte :\n{turns}\n\n"
+        )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"{context}{user_question}"},
+    ]
     result = _dispatch(messages)
     if result:
         return result
@@ -150,6 +171,22 @@ def answer_general(lang: str, user_question: str) -> str:
         if lang == "fr" else
         "Sorry, the general-answer service is temporarily unavailable."
     )
+
+
+def translate_answer(text: str, lang: str) -> str | None:
+    """Translate an existing answer without adding, removing, or changing facts."""
+    instruction = (
+        "Translate the following institutional answer into English. Preserve all facts, "
+        "names, dates, figures, and meaning. Return only the translation:\n\n"
+        if lang == "en" else
+        "Traduis la réponse institutionnelle suivante en français. Conserve les faits, "
+        "noms, dates, chiffres et le sens. Réponds uniquement avec la traduction :\n\n"
+    )
+    result = _dispatch([
+        {"role": "system", "content": BASE_SYSTEM_PROMPT[lang]},
+        {"role": "user", "content": instruction + text},
+    ])
+    return result or None
 
 
 def _fallback_render(lang: str, facts: dict) -> str:

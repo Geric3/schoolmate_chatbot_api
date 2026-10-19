@@ -83,7 +83,12 @@ def find_best_faq(conn, message: str, lang: str, min_score: float = 0.5) -> dict
             best, best_key = faq, (score, overlap)
 
     if best and best_key[0] >= min_score:
-        return {"id": best["id"], "answer": best["answer"], "score": round(best_key[0], 2)}
+        return {
+            "id": best["id"],
+            "answer": best["answer"],
+            "lang": best.get("lang"),
+            "score": round(best_key[0], 2),
+        }
     return None
 
 

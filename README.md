@@ -11,10 +11,11 @@ message
   │
   ├─ 1. moderation.py   -> refuse instantly: password requests, or a
   │                          student asking about another student
-  ├─ 2. intent_service   -> identifies personal requests (courses, grades,
-  │       + context_builder    semester average/validation, retakes, teacher
-  │                            for a subject, payment...) and reads only the
-  │                            authenticated user's permitted DB records
+  ├─ 2. language_service -> detects French or English from each user message;
+  │       intent_service   identifies personal requests (attendance, courses,
+  │       + context_builder grades, semester average/validation, retakes,
+  │                          teacher for a subject, payment...) and reads only
+  │                          the authenticated user's permitted DB records
   ├─ 3. rag_service      -> retrieves relevant passages from admin-uploaded
   │                          institute documents before any general answer
   ├─ 4. announcements / faq_service -> live announcements or managed FAQs
@@ -28,6 +29,16 @@ invents a grade or a balance. Student course and grade questions can include
 an academic year and semester; without a year, course lists include available
 years and grade lists include all recorded years. Semester averages default to
 the student's current academic year when no year is specified.
+
+The chatbot answers in the language of the latest message (French or English),
+including translating FAQ/document content when needed. Attendance reports ask
+for a month and year when the period is missing, show confirmed attendance
+separately from unconfirmed sessions, and paginate larger reports with a
+yes/no continuation prompt. Recent turns and clarification flows are retained
+per user for 30 minutes so follow-up messages and multi-message request drafts
+can be understood in context. A student's specialty and level are read from
+their authenticated profile when drafting an administrative request. The
+academic year in a draft follows the existing August-to-July convention.
 
 ## Setup
 
@@ -44,8 +55,9 @@ the PHP side — it's how the two services trust each other.
 
 ## Database changes
 
-Run `migrations/001_chatbot_tables.sql` on **every tenant database**
-(`universities.db_name`), and fold it into whatever script creates a new
+Run `migrations/001_chatbot_tables.sql` and
+`migrations/002_chatbot_conversation_state.sql` on **every tenant database**
+(`universities.db_name`), and fold them into whatever script creates a new
 university's database, so new tenants get the chatbot tables automatically.
 
 ## Container and continuous deployment

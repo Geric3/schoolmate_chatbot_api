@@ -5,8 +5,8 @@ this file. Every function is scoped by the caller's own id (student_id /
 teacher_id) taken from the verified JWT, never from user-supplied text.
 """
 from typing import Optional
-from services.moderation import strip_sensitive_columns
 
+from services.moderation import strip_sensitive_columns
 
 # ---------------------------------------------------------------------------
 # Student-facing
@@ -16,12 +16,62 @@ def get_student_profile(conn, student_id: int) -> Optional[dict]:
     with conn.cursor() as cur:
         cur.execute(
             """SELECT id, student_number, firstname, lastname, level, type,
-                      field_of_study, specialty_id, status, academic_year
+                      speciality_field, field_of_study, specialty_id, status, academic_year
                FROM students WHERE id = %s""",
             (student_id,),
         )
         row = cur.fetchone()
         return strip_sensitive_columns(row) if row else None
+
+
+def get_student_attendance(
+    conn,
+    student: dict,
+    period_start: str,
+    period_end: str,
+    offset: int = 0,
+    limit: int = 8,
+) -> dict:
+    """Return confirmed attendance and unconfirmed sessions for this student only."""
+    filters = """FROM attendance a
+                 JOIN course_sessions cs ON cs.id = a.session_id
+                 JOIN subjects sub ON sub.id = cs.subject_id
+                 WHERE a.student_id = %s AND cs.session_date BETWEEN %s AND %s
+                   AND sub.level = %s AND sub.field_of_study = %s AND sub.status = %s
+                   AND (cs.student_type = %s OR cs.student_type IS NULL)"""
+    params = [
+        student["id"], period_start, period_end, student["level"],
+        student["field_of_study"], student["status"], student["type"],
+    ]
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN a.confirmed_by_student = 1
+                                             OR a.confirmed_by_teacher = 1
+                                        THEN 1 ELSE 0 END), 0) AS present_count
+               """ + filters,
+            params,
+        )
+        totals = cur.fetchone() or {"total": 0, "present_count": 0}
+        cur.execute(
+            """SELECT cs.id AS session_id, cs.session_date, cs.start_time,
+                      sub.subject_name, a.confirmed_by_student, a.confirmed_by_teacher
+               """ + filters + """
+               ORDER BY cs.session_date, cs.start_time, cs.id
+               LIMIT %s OFFSET %s""",
+            params + [limit, offset],
+        )
+        rows = cur.fetchall()
+    total = int(totals["total"] or 0)
+    present = int(totals["present_count"] or 0)
+    return {
+        "total": total,
+        "present_count": present,
+        "unconfirmed_count": total - present,
+        "rows": rows,
+        "has_more": offset + len(rows) < total,
+        "next_offset": offset + len(rows),
+    }
 
 
 def get_student_grades(

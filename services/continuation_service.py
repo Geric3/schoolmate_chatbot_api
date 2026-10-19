@@ -17,10 +17,10 @@ log = logging.getLogger(__name__)
 TTL_MINUTES = 15
 
 FOLLOWUP = {
-    "fr": "Il y a d'autres informations à ce sujet dans le document. "
-          "Voulez-vous que je vous affiche la suite ? (répondez « oui » ou « non »)",
-    "en": "There is more information on this topic in the document. "
-          "Would you like me to show the rest? (reply “yes” or “no”)",
+    "fr": "Il y a d'autres résultats. Voulez-vous que je vous affiche la suite ? "
+          "(répondez « oui » ou « non »)",
+    "en": "There are more results. Would you like me to show the rest? "
+          "(reply “yes” or “no”)",
 }
 NO_MORE = {
     "fr": "Il n'y a pas d'autres informations dans les documents à ce sujet.",
