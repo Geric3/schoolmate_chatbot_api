@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -28,6 +29,20 @@ class Settings:
     GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     #OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     #OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+    # Semantic document search
+    QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+    QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", "")
+    EMBEDDING_MODEL = os.getenv(
+        "EMBEDDING_MODEL",
+        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    )
+    EMBEDDING_CACHE_DIR = os.getenv(
+        "EMBEDDING_CACHE_DIR",
+        str(Path.home() / ".cache" / "fastembed"),
+    )
+    RAG_MIN_SCORE = float(os.getenv("RAG_MIN_SCORE", "0.45"))
+    FAQ_MIN_SCORE = float(os.getenv("FAQ_MIN_SCORE", "0.5"))
 
     DEFAULT_LANG = os.getenv("DEFAULT_LANG", "fr")
 

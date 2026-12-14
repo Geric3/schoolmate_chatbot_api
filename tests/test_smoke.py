@@ -25,3 +25,9 @@ def test_admin_routes_require_authentication():
     for path in ("/admin/faqs", "/admin/documents", "/admin/announcements", "/admin/unanswered"):
         r = client.get(path)
         assert r.status_code in (401, 403), f"{path} a répondu {r.status_code}"
+
+
+def test_vector_reindex_routes_require_admin_authentication():
+    for path in ("/admin/faqs/reindex", "/admin/documents/reindex"):
+        response = client.post(path)
+        assert response.status_code in (401, 403), f"{path} a répondu {response.status_code}"

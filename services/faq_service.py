@@ -1,15 +1,10 @@
-"""
-FAQs stockées dans `chatbot_faqs` (question_key, answer, lang).
-
-Correspondance : mots-clés normalisés (sans accents, sans pluriel, sans mots vides)
-puis score de Dice. Une FAQ saisie sous forme de question complète
-(« Quels sont les horaires d'ouverture de l'institut ? ») est maintenant retrouvée
-même si l'utilisateur écrit seulement « horaires ».
-"""
+"""FAQ persistence and hybrid semantic/lexical matching."""
 import re
 import unicodedata
 from collections import Counter
 from typing import Optional
+
+from services import vector_store
 
 _WORD_RE = re.compile(r"[a-zA-ZÀ-ÿ0-9]+")
 
@@ -58,9 +53,26 @@ def _score(msg: set, key: set) -> tuple[float, int]:
     return dice, overlap
 
 
-def find_best_faq(conn, message: str, lang: str, min_score: float = 0.5) -> dict | None:
+def find_best_faq(
+    conn,
+    tenant: str,
+    message: str,
+    lang: str,
+    min_score: Optional[float] = None,
+) -> dict | None:
+    if min_score is None:
+        from config import settings
+
+        min_score = settings.FAQ_MIN_SCORE
+    semantic_hits = vector_store.search_faqs(
+        tenant,
+        message,
+        limit=20,
+        score_threshold=min_score,
+    )
+    semantic_scores = {hit["faq_id"]: hit["score"] for hit in semantic_hits}
+
     with conn.cursor() as cur:
-        # Toutes les langues : la langue de session ne doit plus faire disparaître une FAQ.
         cur.execute("SELECT id, question_key, answer, lang FROM chatbot_faqs")
         faqs = cur.fetchall()
 
@@ -68,15 +80,12 @@ def find_best_faq(conn, message: str, lang: str, min_score: float = 0.5) -> dict
         return None
 
     msg_tokens = set(_tokenize(message, lang))
-    if not msg_tokens:
-        return None
 
     best, best_key = None, (0.0, 0)
     for faq in faqs:
         key_tokens = set(_tokenize((faq["question_key"] or "").replace("_", " "), lang))
-        if not key_tokens:
-            continue
-        score, overlap = _score(msg_tokens, key_tokens)
+        lexical_score, overlap = _score(msg_tokens, key_tokens) if msg_tokens and key_tokens else (0.0, 0)
+        score = max(lexical_score, semantic_scores.get(faq["id"], 0.0))
         if faq.get("lang") and faq["lang"] != lang:
             score *= 0.9
         if (score, overlap) > best_key:
@@ -98,26 +107,66 @@ def list_faqs(conn) -> list[dict]:
         return cur.fetchall()
 
 
-def create_faq(conn, question_key: str, answer: str, lang: str) -> int:
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO chatbot_faqs (question_key, answer, lang) VALUES (%s, %s, %s)",
-            (question_key, answer, lang),
+def create_faq(conn, tenant: str, question_key: str, answer: str, lang: str) -> int:
+    vector_store.prepare_embedding_model()
+    conn.begin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO chatbot_faqs (question_key, answer, lang) VALUES (%s, %s, %s)",
+                (question_key, answer, lang),
+            )
+            faq_id = cur.lastrowid
+        vector_store.upsert_faqs(
+            tenant, [{"id": faq_id, "question_key": question_key}],
         )
-        return cur.lastrowid
+        conn.commit()
+        return faq_id
+    except Exception:
+        conn.rollback()
+        raise
 
 
-def update_faq(conn, faq_id: int, question_key: str, answer: str, lang: str) -> None:
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE chatbot_faqs SET question_key=%s, answer=%s, lang=%s WHERE id=%s",
-            (question_key, answer, lang, faq_id),
-        )
+def update_faq(
+    conn,
+    tenant: str,
+    faq_id: int,
+    question_key: str,
+    answer: str,
+    lang: str,
+) -> None:
+    vector_store.prepare_embedding_model()
+    conn.begin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chatbot_faqs SET question_key=%s, answer=%s, lang=%s WHERE id=%s",
+                (question_key, answer, lang, faq_id),
+            )
+            exists = cur.rowcount > 0
+        if exists:
+            vector_store.upsert_faqs(
+                tenant, [{"id": faq_id, "question_key": question_key}],
+            )
+        else:
+            vector_store.delete_faq(tenant, faq_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
-def delete_faq(conn, faq_id: int) -> None:
+def delete_faq(conn, tenant: str, faq_id: int) -> None:
+    vector_store.delete_faq(tenant, faq_id)
     with conn.cursor() as cur:
         cur.execute("DELETE FROM chatbot_faqs WHERE id=%s", (faq_id,))
+
+
+def reindex_faqs(conn, tenant: str) -> int:
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, question_key FROM chatbot_faqs")
+        rows = cur.fetchall()
+    return vector_store.upsert_faqs(tenant, rows)
 
 
 def log_unanswered(conn, question: str, answer: str) -> None:

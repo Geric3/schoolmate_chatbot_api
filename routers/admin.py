@@ -29,23 +29,38 @@ def get_faqs(ctx: AuthContext = Depends(_admin_only)):
 
 @router.post("/faqs", response_model=dict)
 def add_faq(payload: FaqIn, ctx: AuthContext = Depends(_admin_only)):
+    if not payload.question_key.strip():
+        raise HTTPException(status_code=400, detail="FAQ question key cannot be empty.")
     with get_connection(ctx.db_name) as conn:
-        new_id = faq_service.create_faq(conn, payload.question_key, payload.answer, payload.lang)
+        new_id = faq_service.create_faq(
+            conn, ctx.db_name, payload.question_key, payload.answer, payload.lang,
+        )
     return {"id": new_id}
 
 
 @router.put("/faqs/{faq_id}")
 def edit_faq(faq_id: int, payload: FaqIn, ctx: AuthContext = Depends(_admin_only)):
+    if not payload.question_key.strip():
+        raise HTTPException(status_code=400, detail="FAQ question key cannot be empty.")
     with get_connection(ctx.db_name) as conn:
-        faq_service.update_faq(conn, faq_id, payload.question_key, payload.answer, payload.lang)
+        faq_service.update_faq(
+            conn, ctx.db_name, faq_id, payload.question_key, payload.answer, payload.lang,
+        )
     return {"ok": True}
 
 
 @router.delete("/faqs/{faq_id}")
 def remove_faq(faq_id: int, ctx: AuthContext = Depends(_admin_only)):
     with get_connection(ctx.db_name) as conn:
-        faq_service.delete_faq(conn, faq_id)
+        faq_service.delete_faq(conn, ctx.db_name, faq_id)
     return {"ok": True}
+
+
+@router.post("/faqs/reindex")
+def reindex_faqs(ctx: AuthContext = Depends(_admin_only)):
+    with get_connection(ctx.db_name) as conn:
+        indexed_faqs = faq_service.reindex_faqs(conn, ctx.db_name)
+    return {"indexed_faqs": indexed_faqs}
 
 
 # --- Unanswered questions review queue -----------------------------------
@@ -98,14 +113,16 @@ def add_document_text(title: str = Form(...), content: str = Form(...),
     if not content.strip():
         raise HTTPException(status_code=400, detail="Empty content.")
     with get_connection(ctx.db_name) as conn:
-        doc_id = rag_service.create_document(conn, title, content, uploaded_by=ctx.user_id)
+        doc_id = rag_service.create_document(
+            conn, ctx.db_name, title, content, uploaded_by=ctx.user_id,
+        )
     return {"id": doc_id}
 
 
 @router.post("/documents/file")
-async def add_document_file(title: Optional[str] = Form(None), file: UploadFile = File(...),
-                             ctx: AuthContext = Depends(_admin_only)):
-    raw = await file.read()
+def add_document_file(title: Optional[str] = Form(None), file: UploadFile = File(...),
+                     ctx: AuthContext = Depends(_admin_only)):
+    raw = file.file.read()
     filename = file.filename or "document"
     doc_title = title or filename
 
@@ -118,14 +135,23 @@ async def add_document_file(title: Optional[str] = Form(None), file: UploadFile 
         raise HTTPException(status_code=400, detail="Could not extract any text from the file.")
 
     with get_connection(ctx.db_name) as conn:
-        doc_id = rag_service.create_document(conn, doc_title, text, uploaded_by=ctx.user_id)
+        doc_id = rag_service.create_document(
+            conn, ctx.db_name, doc_title, text, uploaded_by=ctx.user_id,
+        )
     return {"id": doc_id}
+
+
+@router.post("/documents/reindex")
+def reindex_documents(ctx: AuthContext = Depends(_admin_only)):
+    with get_connection(ctx.db_name) as conn:
+        indexed_chunks = rag_service.reindex_documents(conn, ctx.db_name)
+    return {"indexed_chunks": indexed_chunks}
 
 
 @router.delete("/documents/{document_id}")
 def remove_document(document_id: int, ctx: AuthContext = Depends(_admin_only)):
     with get_connection(ctx.db_name) as conn:
-        rag_service.delete_document(conn, document_id)
+        rag_service.delete_document(conn, ctx.db_name, document_id)
     return {"ok": True}
 
 

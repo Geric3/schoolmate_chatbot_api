@@ -1,46 +1,11 @@
-"""
-Réponses augmentées par les documents de l'institut (règlement, procédures, guides...).
-
-Recherche sans dépendance lourde : mots normalisés (sans accents ni pluriels) et
-pondération TF-IDF simplifiée -> un mot rare (« redoublement ») compte plus qu'un mot
-courant (« institut »), ce qui retrouve beaucoup mieux le bon passage.
-"""
-import math
+"""Document ingestion and semantic retrieval for institution knowledge."""
 import re
-import unicodedata
-from collections import Counter
 from typing import Optional
 
-_WORD_RE = re.compile(r"[a-zA-ZÀ-ÿ0-9]+")
+from services import vector_store
+
 CHUNK_SIZE = 700
 CHUNK_OVERLAP = 100
-
-_STOP = {
-    "les", "des", "une", "est", "sont", "que", "qui", "quoi", "quel", "quels", "quelle",
-    "quelles", "comment", "pour", "avec", "dans", "sur", "mon", "mes", "ces", "cette", "aux",
-    "par", "pas", "ont", "elle", "nous", "vous", "voudrais", "veux", "peux", "svp",
-    "bonjour", "bonsoir", "salut",
-    "the", "and", "for", "with", "what", "how", "does", "are", "this", "that", "can", "you",
-    "your", "from", "have", "has", "was", "were", "who", "when", "please", "hello",
-}
-
-
-def _norm(text: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
-
-
-_STOP = {_norm(w) for w in _STOP}
-
-
-def _stem(word: str) -> str:
-    if len(word) > 4 and word.endswith(("s", "x")):
-        return word[:-1]
-    return word
-
-
-def _tokenize(text: str) -> Counter:
-    words = (_norm(w) for w in _WORD_RE.findall(text))
-    return Counter(_stem(w) for w in words if len(w) > 2 and w not in _STOP)
 
 
 def chunk_text(text: str) -> list[str]:
@@ -55,18 +20,50 @@ def chunk_text(text: str) -> list[str]:
     return chunks or [text]
 
 
-def create_document(conn, title: str, content: str, uploaded_by: Optional[int] = None) -> int:
+def create_document(
+    conn,
+    tenant: str,
+    title: str,
+    content: str,
+    uploaded_by: Optional[int] = None,
+) -> int:
+    chunks = chunk_text(content)
+    vector_store.prepare_embedding_model()
+    conn.begin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO chatbot_documents (title, uploaded_by, created_at) VALUES (%s, %s, NOW())",
+                (title, uploaded_by),
+            )
+            document_id = cur.lastrowid
+            cur.executemany(
+                "INSERT INTO chatbot_document_chunks (document_id, chunk_index, chunk_text) VALUES (%s, %s, %s)",
+                [(document_id, i, chunk) for i, chunk in enumerate(chunks)],
+            )
+            cur.execute(
+                """SELECT id, document_id, chunk_index, chunk_text
+                   FROM chatbot_document_chunks WHERE document_id = %s
+                   ORDER BY chunk_index""",
+                (document_id,),
+            )
+            rows = cur.fetchall()
+        vector_store.upsert_chunks(tenant, rows)
+        conn.commit()
+        return document_id
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def reindex_documents(conn, tenant: str) -> int:
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO chatbot_documents (title, uploaded_by, created_at) VALUES (%s, %s, NOW())",
-            (title, uploaded_by),
+            """SELECT id, document_id, chunk_index, chunk_text
+               FROM chatbot_document_chunks ORDER BY document_id, chunk_index"""
         )
-        document_id = cur.lastrowid
-        cur.executemany(
-            "INSERT INTO chatbot_document_chunks (document_id, chunk_index, chunk_text) VALUES (%s, %s, %s)",
-            [(document_id, i, c) for i, c in enumerate(chunk_text(content))],
-        )
-    return document_id
+        rows = cur.fetchall()
+    return vector_store.upsert_chunks(tenant, rows)
 
 
 def list_documents(conn) -> list[dict]:
@@ -81,55 +78,63 @@ def list_documents(conn) -> list[dict]:
         return cur.fetchall()
 
 
-def delete_document(conn, document_id: int) -> None:
+def delete_document(conn, tenant: str, document_id: int) -> None:
+    vector_store.delete_document(tenant, document_id)
     with conn.cursor() as cur:
         cur.execute("DELETE FROM chatbot_documents WHERE id = %s", (document_id,))
 
 
-def rank_chunks(rows: list[dict], query: str, top_k: int = 3, min_score: float = 0.3,
-                relative_min: float = 0.0) -> list[dict]:
-    """Classe les passages (fonction pure, testable sans base de données)."""
-    q_tokens = set(_tokenize(query))
-    if not q_tokens or not rows:
+def search_documents(
+    conn,
+    tenant: str,
+    query: str,
+    top_k: int = 3,
+    min_score: Optional[float] = None,
+    relative_min: float = 0.85,
+) -> list[dict]:
+    if min_score is None:
+        from config import settings
+
+        min_score = settings.RAG_MIN_SCORE
+    matches = vector_store.search_chunks(
+        tenant,
+        query,
+        limit=max(top_k * 4, top_k),
+        score_threshold=min_score,
+    )
+    if not matches:
         return []
 
-    n = len(rows)
-    token_sets = [set(_tokenize(r["chunk_text"])) for r in rows]
-    df = Counter()
-    for ts in token_sets:
-        df.update(ts)
-
-    # Poids IDF ; un mot de la question absent de tous les documents compte pour moitié
-    weights = {t: math.log(1 + n / (1 + df[t])) * (1.0 if df[t] else 0.5) for t in q_tokens}
-    total = sum(weights.values())
-    if total <= 0:
-        return []
-
-    scored = []
-    for row, ts in zip(rows, token_sets):
-        score = sum(weights[t] for t in q_tokens if t in ts) / total
-        if score >= min_score:
-            scored.append({
-                "id": row.get("id"), "doc_id": row.get("document_id"),
-                "chunk_index": row.get("chunk_index", 0),
-                "title": row["title"], "text": row["chunk_text"], "score": round(score, 3),
-            })
-    scored.sort(key=lambda r: r["score"], reverse=True)
-    if scored and relative_min:
-        best = scored[0]["score"]
-        scored = [s for s in scored if s["score"] >= best * relative_min]
-    return scored[:top_k]
-
-
-def search_documents(conn, query: str, top_k: int = 3, min_score: float = 0.3,
-                     relative_min: float = 0.0) -> list[dict]:
+    chunk_ids = [match["chunk_id"] for match in matches]
+    score_by_id = {match["chunk_id"]: match["score"] for match in matches}
+    placeholders = ",".join(["%s"] * len(chunk_ids))
     with conn.cursor() as cur:
         cur.execute(
             """SELECT c.id, c.document_id, c.chunk_index, d.title, c.chunk_text
-               FROM chatbot_document_chunks c JOIN chatbot_documents d ON d.id = c.document_id"""
+               FROM chatbot_document_chunks c
+               JOIN chatbot_documents d ON d.id = c.document_id
+               WHERE c.id IN (""" + placeholders + ")",
+            chunk_ids,
         )
-        rows = cur.fetchall()
-    return rank_chunks(rows, query, top_k, min_score, relative_min)
+        rows_by_id = {row["id"]: row for row in cur.fetchall()}
+
+    scored = []
+    for chunk_id in chunk_ids:
+        row = rows_by_id.get(chunk_id)
+        if row:
+            scored.append({
+                "id": row["id"],
+                "doc_id": row["document_id"],
+                "chunk_index": row["chunk_index"],
+                "title": row["title"],
+                "text": row["chunk_text"],
+                "score": round(score_by_id[chunk_id], 3),
+            })
+
+    if scored and relative_min:
+        best = scored[0]["score"]
+        scored = [item for item in scored if item["score"] >= best * relative_min]
+    return scored[:top_k]
 
 
 def get_chunks_by_ids(conn, ids: list[int]) -> list[dict]:

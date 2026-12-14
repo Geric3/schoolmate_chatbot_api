@@ -16,7 +16,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Sécurité : ne pas faire tourner l'API en root
-RUN useradd --create-home appuser && chown -R appuser /app
+RUN useradd --create-home appuser \
+    && mkdir -p /home/appuser/.cache/fastembed \
+    && chown -R appuser:appuser /app /home/appuser/.cache
 USER appuser
 
 EXPOSE 8000

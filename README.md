@@ -16,12 +16,20 @@ message
   │       + context_builder grades, semester average/validation, retakes,
   │                          teacher for a subject, payment...) and reads only
   │                          the authenticated user's permitted DB records
-  ├─ 3. rag_service      -> retrieves relevant passages from admin-uploaded
-  │                          institute documents before any general answer
+  ├─ 3. rag_service      -> retrieves semantically relevant passages from
+  │                          admin-uploaded institute documents using local
+  │                          multilingual embeddings and Qdrant
   ├─ 4. announcements / faq_service -> live announcements or managed FAQs
   └─ 5. llm_service      -> Groq (or configured provider) for grounded
                               document responses and general-knowledge fallback
 ```
+
+Document chunks and FAQ question keys are embedded locally with
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` and indexed in
+Qdrant using cosine similarity. FAQ answers remain in MySQL and are fetched
+after a matching question is found. Qdrant separates document and FAQ points
+and scopes searches by the signed tenant database name. The embedding model is
+downloaded the first time content is indexed, then cached on disk.
 
 Every DB-backed answer is optionally "polished" by the LLM for tone, but the
 LLM is explicitly instructed to use ONLY the numbers it's given — it never
@@ -47,6 +55,8 @@ cd schoolmate_chatbot_api
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # fill in DB creds, JWT_SECRET, GROQ/OPENAI keys
+# Start the local Qdrant service first, then run the API:
+docker compose up -d qdrant
 uvicorn main:app --reload
 ```
 
@@ -60,6 +70,12 @@ Run `migrations/001_chatbot_tables.sql` and
 (`universities.db_name`), and fold them into whatever script creates a new
 university's database, so new tenants get the chatbot tables automatically.
 
+After upgrading, reindex existing content in each tenant database by calling
+`POST /admin/documents/reindex` and `POST /admin/faqs/reindex` with that
+tenant's admin JWT. New documents and FAQ entries are embedded automatically
+when created or edited. Reindex both content types after changing the embedding
+model.
+
 ## Container and continuous deployment
 
 Run the API locally with Docker Compose:
@@ -70,9 +86,13 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The container listens on port `8000` by default. Compose publishes it on
-`PORT` (or `8000` if `PORT` is unset). Never commit `.env`; configure production
-values as environment variables in Render.
+Compose starts both the API and Qdrant. Qdrant data and the downloaded
+embedding model are stored in named Docker volumes; the Qdrant HTTP port is
+published only on localhost. The API listens on port `8000` by default. Compose
+publishes it on `PORT` (or `8000` if `PORT` is unset). Never commit `.env`.
+For a non-Compose deployment, set `QDRANT_URL` to a reachable, persistent
+Qdrant instance, and configure `QDRANT_API_KEY` when that instance requires it.
+Keep Qdrant private; it contains the tenant-scoped vector index.
 
 Every push to GitHub and every pull request targeting `master` runs the
 validation: GitHub Actions builds the Docker image and starts it with a test
@@ -101,8 +121,8 @@ deploy. A pull request never triggers the deploy hook.
   described above, or configure the Python build command
   `pip install -r requirements.txt` and start command
   `uvicorn main:app --host 0.0.0.0 --port $PORT`. Add the environment variables
-  in the dashboard. Make sure the MySQL host's remote-access rules allow
-  Render to connect.
+  in the dashboard, including `QDRANT_URL` for a persistent Qdrant service.
+  Make sure the MySQL host's remote-access rules allow Render to connect.
 - **PythonAnywhere**: upload the folder, create a virtualenv, install
   `requirements.txt`, and point the WSGI file at `main:app` via
   `a2wsgi`/`asgiref` (PythonAnywhere's free tier serves WSGI; wrap the ASGI

@@ -180,7 +180,7 @@ def chat(req: ChatRequest, ctx: AuthContext = Depends(get_auth_context)):
         # --- 3. Institution documents are searched before FAQ/general Groq answers ---
         if not answer and not personal:
             ranked = rag_service.search_documents(
-                conn, effective_message, top_k=MAX_RELEVANT_CHUNKS, min_score=0.15, relative_min=0.6,
+                conn, ctx.db_name, effective_message, top_k=MAX_RELEVANT_CHUNKS,
             )
             if ranked:
                 first, rest = ranked[:BATCH_SIZE], ranked[BATCH_SIZE:]
@@ -206,7 +206,9 @@ def chat(req: ChatRequest, ctx: AuthContext = Depends(get_auth_context)):
 
         # --- 4. Local FAQ table ---
         if not answer:
-            faq_hit = faq_service.find_best_faq(conn, effective_message, lang)
+            faq_hit = faq_service.find_best_faq(
+                conn, ctx.db_name, effective_message, lang,
+            )
             if faq_hit:
                 faq_lang = faq_hit.get("lang")
                 if faq_lang not in ("fr", "en"):
@@ -810,7 +812,7 @@ def _handle_announcements(conn, ctx, message, lang):
     items = cb.get_announcements(conn, audience=audience)
     if items:
         return llm_service.polish_structured_answer(lang, message, {"announcements": items}), "structured_data"
-    chunks = rag_service.search_documents(conn, message)
+    chunks = rag_service.search_documents(conn, ctx.db_name, message)
     if chunks:
         ans = llm_service.answer_with_documents(lang, message, _reading_order(chunks))
         if ans:
