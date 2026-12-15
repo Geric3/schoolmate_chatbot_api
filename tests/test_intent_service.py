@@ -40,3 +40,7 @@ def test_teacher_questions_capture_course_or_return_all_teachers():
     assert all_teachers.entities["teacher_fragment"] == ""
     assert teacher_courses.name == "teacher_lookup"
     assert teacher_courses.entities["teacher_fragment"] == "Jean Dupont"
+
+
+def test_institution_program_request_is_not_personal_courses():
+    assert classify("Je veux le programme BTS de génie logiciel") is None

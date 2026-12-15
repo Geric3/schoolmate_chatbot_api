@@ -16,9 +16,9 @@ message
   │       + context_builder grades, semester average/validation, retakes,
   │                          teacher for a subject, payment...) and reads only
   │                          the authenticated user's permitted DB records
-  ├─ 3. rag_service      -> retrieves semantically relevant passages from
-  │                          admin-uploaded institute documents using local
-  │                          multilingual embeddings and Qdrant
+  ├─ 3. rag_service      -> retrieves relevant passages from institute
+  │                          documents using embeddings plus keyword/title
+  │                          matching and focused French/English synonyms
   ├─ 4. announcements / faq_service -> live announcements or managed FAQs
   └─ 5. llm_service      -> Groq (or configured provider) for grounded
                               document responses and general-knowledge fallback
@@ -30,6 +30,11 @@ Qdrant using cosine similarity. FAQ answers remain in MySQL and are fetched
 after a matching question is found. Qdrant separates document and FAQ points
 and scopes searches by the signed tenant database name. The embedding model is
 downloaded the first time content is indexed, then cached on disk.
+For document questions, keyword/title matches are combined with semantic
+results so exact programme and specialty names can still be found when the
+wording differs; documents are searched before FAQs and the general LLM
+fallback. If more relevant document passages are available, the chatbot offers
+to display the rest.
 
 Every DB-backed answer is optionally "polished" by the LLM for tone, but the
 LLM is explicitly instructed to use ONLY the numbers it's given — it never
