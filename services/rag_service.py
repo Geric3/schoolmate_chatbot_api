@@ -1,8 +1,11 @@
 """Document ingestion and semantic retrieval for institution knowledge."""
+import logging
 import re
 from typing import Optional
 
 from services import vector_store
+
+log = logging.getLogger(__name__)
 
 CHUNK_SIZE = 700
 CHUNK_OVERLAP = 100
@@ -96,12 +99,16 @@ def search_documents(
         from config import settings
 
         min_score = settings.RAG_MIN_SCORE
-    matches = vector_store.search_chunks(
-        tenant,
-        query,
-        limit=max(top_k * 4, top_k),
-        score_threshold=min_score,
-    )
+    try:
+        matches = vector_store.search_chunks(
+            tenant,
+            query,
+            limit=max(top_k * 4, top_k),
+            score_threshold=min_score,
+        )
+    except vector_store.VectorSearchError:
+        log.exception("Semantic document search failed; continuing without document context")
+        return []
     if not matches:
         return []
 

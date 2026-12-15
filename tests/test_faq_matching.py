@@ -108,3 +108,14 @@ def test_unrelated_question_returns_nothing(monkeypatch):
     assert faq_service.find_best_faq(
         _Conn(FAQS), "tenant_a", "donne moi une recette de cuisine", "fr", 0.5,
     ) is None
+
+
+def test_semantic_search_failure_falls_back_to_lexical_matching(monkeypatch):
+    def fail_search(*args, **kwargs):
+        raise vector_store.VectorSearchError("Qdrant unavailable")
+
+    monkeypatch.setattr(vector_store, "search_faqs", fail_search)
+    hit = faq_service.find_best_faq(
+        _Conn(FAQS), "tenant_a", "horaires", "fr", 0.5,
+    )
+    assert hit and hit["id"] == 1

@@ -1,7 +1,20 @@
 from types import SimpleNamespace
 
+import pytest
+
 from services import vector_store
 from services.continuation_service import is_affirmative, is_negative
+
+
+def test_semantic_backend_errors_are_wrapped(monkeypatch):
+    def fail_client():
+        raise ConnectionError("Qdrant unavailable")
+
+    monkeypatch.setattr(vector_store, "_get_client", fail_client)
+    with pytest.raises(vector_store.VectorSearchError) as error:
+        vector_store.search_chunks("tenant_a", "bonjour", limit=1, score_threshold=0.5)
+
+    assert isinstance(error.value.__cause__, ConnectionError)
 
 
 def test_semantic_search_uses_tenant_filter_and_score_threshold(monkeypatch):

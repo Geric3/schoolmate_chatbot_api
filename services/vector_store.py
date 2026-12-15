@@ -8,6 +8,10 @@ _collection_lock = Lock()
 _faq_indexes_ready = False
 
 
+class VectorSearchError(RuntimeError):
+    """Raised when the optional semantic-search backend cannot be queried."""
+
+
 def _settings():
     from config import settings
 
@@ -202,34 +206,37 @@ def _search_points(
     if limit <= 0 or not query.strip():
         return []
 
-    client = _get_client()
-    collection_name = _collection_name()
-    if not client.collection_exists(collection_name):
-        return []
+    try:
+        client = _get_client()
+        collection_name = _collection_name()
+        if not client.collection_exists(collection_name):
+            return []
 
-    models = _get_qdrant_models()
-    vector = next(_get_embedding_model().embed([query])).tolist()
-    _ensure_collection(len(vector))
-    result = client.query_points(
-        collection_name=collection_name,
-        query=vector,
-        query_filter=models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="tenant",
-                    match=models.MatchValue(value=tenant),
-                ),
-                models.FieldCondition(
-                    key="kind",
-                    match=models.MatchValue(value=kind),
-                ),
-            ]
-        ),
-        limit=limit,
-        score_threshold=score_threshold,
-        with_payload=True,
-    )
-    return result.points
+        models = _get_qdrant_models()
+        vector = next(_get_embedding_model().embed([query])).tolist()
+        _ensure_collection(len(vector))
+        result = client.query_points(
+            collection_name=collection_name,
+            query=vector,
+            query_filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="tenant",
+                        match=models.MatchValue(value=tenant),
+                    ),
+                    models.FieldCondition(
+                        key="kind",
+                        match=models.MatchValue(value=kind),
+                    ),
+                ]
+            ),
+            limit=limit,
+            score_threshold=score_threshold,
+            with_payload=True,
+        )
+        return result.points
+    except Exception as exc:
+        raise VectorSearchError("Semantic search backend is unavailable.") from exc
 
 
 def search_chunks(

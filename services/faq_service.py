@@ -1,10 +1,13 @@
 """FAQ persistence and hybrid semantic/lexical matching."""
+import logging
 import re
 import unicodedata
 from collections import Counter
 from typing import Optional
 
 from services import vector_store
+
+log = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[a-zA-ZÀ-ÿ0-9]+")
 
@@ -64,12 +67,16 @@ def find_best_faq(
         from config import settings
 
         min_score = settings.FAQ_MIN_SCORE
-    semantic_hits = vector_store.search_faqs(
-        tenant,
-        message,
-        limit=20,
-        score_threshold=min_score,
-    )
+    try:
+        semantic_hits = vector_store.search_faqs(
+            tenant,
+            message,
+            limit=20,
+            score_threshold=min_score,
+        )
+    except vector_store.VectorSearchError:
+        log.exception("Semantic FAQ search failed; continuing with lexical matching")
+        semantic_hits = []
     semantic_scores = {hit["faq_id"]: hit["score"] for hit in semantic_hits}
 
     with conn.cursor() as cur:
